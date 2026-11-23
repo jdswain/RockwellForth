@@ -321,7 +321,7 @@ INITTAB:    DATA.W USER_BASE+$80		; TIB
 	if os16 {
 			DATA.W FILERW				; UR/W: blocks on a file
 	} else if m816 {
-			DATA.W NOBLK				; UR/W: no blocks yet
+			DATA.W BLKRW				; UR/W: the BIOS's blocks
 	} else {
 			DATA.W DISK					; UR/W
 	}
@@ -1973,6 +1973,7 @@ L1505  		LDA #<(COLD+2)
 	}
 	if m816 {
 			JSR BUFINIT			; the block buffers, as OS16's
+			STZ RWDEV			; the blocks' device not chosen yet
 	}
 L1515  		LDA #>DSKBOOT
     		STA IP+1
@@ -2686,16 +2687,137 @@ BANKEXEC:   DATA.W DOCOL
 BYE:        DATA.W BYE+2
     		JMP CON_BYE
 ;;
-;;    NOBLK - UR/W ( addr blk f -- ): there are no blocks yet. The buffers
-;;    are marked empty again (BLOCK has given one to blk already), and the
-;;    stacks emptied, back to QUIT.
+;;    BLKRW - UR/W ( addr blk f -- ): block blk, 1K, read into addr (f 1)
+;;    or written from it (f 0), as two of the BIOS's blocks of 512, 2 blk
+;;    and 2 blk + 1: on the SD card or in the flash's banks $0B-$0E,
+;;    whichever RWDEV says. The first R/W after the cold start chooses: the
+;;    SD card if sd_init finds one, else the flash; SD and FLASH choose
+;;    from then on. A failure marks the buffers empty (BLOCK has given one
+;;    to blk already), says R/W ERROR and the BIOS's error, and empties the
+;;    stacks, back to QUIT.
 ;;
-NOBLK:      DATA.W DOCOL
+BLKRW:      DATA.W DOCOL
+    		DATA.W XBLKRW
+RWEND:      DATA.W DDUP
+    		DATA.W ZBRAN
+    		DATA.W RWEND1-pc
     		DATA.W BUFEMPTY
     		DATA.W PDOTQ
-    		DATA.B 10, " NO BLOCKS"
+    		DATA.B 11, " R/W ERROR "
+    		DATA.W DOT
     		DATA.W SPSTO
     		DATA.W QUIT
+RWEND1:     DATA.W SEMIS
+;;
+;;    SD - the blocks on the SD card from now on: the buffers written to
+;;    where they were, and the card started (sd_init)
+;;
+FSD:        DATA.W DOCOL
+    		DATA.W FLUSH
+    		DATA.W XSD
+    		DATA.W BRAN
+    		DATA.W RWEND-pc
+;;
+;;    FLASH - the blocks in the flash from now on (banks $0B-$0E, blocks
+;;    0-255), the buffers written to where they were first
+;;
+FFLASH:     DATA.W DOCOL
+    		DATA.W FLUSH
+    		DATA.W XFLASH
+    		DATA.W SEMIS
+;;
+;;    XBLKRW ( addr blk f -- n ): R/W by the BIOS, n 0 or its error. Its
+;;    parameter block is N, in bank 0: the BIOS's block (32 bit), the
+;;    buffer (24 bit, in the Forth's bank); N+7 f.
+;;
+XBLKRW:     DATA.W XBLKRW+2
+    		STX XSAVE
+    		LDA RWDEV			; not chosen yet: the SD card if it starts
+    		BNE xrw1
+    		JSL bios_sdinit
+    		LDA #1
+    		BCC xrw0
+    		LDA #2
+xrw0:  		STA RWDEV
+xrw1:  		LDA 2,X				; 2 blk
+    		ASL A
+    		STA N
+    		LDA 3,X
+    		ROL A
+    		STA N+1
+    		STY N+2
+    		STY N+3
+    		LDA 4,X				; addr
+    		STA N+4
+    		LDA 5,X
+    		STA N+5
+    		PHB
+    		PLA
+    		STA N+6
+    		LDA 0,X
+    		STA N+7
+    		JSR xrw4			; the first 512
+    		BCS xrw3
+    		INC N				; and the second
+    		INC N+5
+    		INC N+5
+    		JSR xrw4
+    		BCS xrw3
+    		LDA #0
+xrw3:  		LDX XSAVE
+    		INX
+    		INX
+    		INX
+    		INX
+    		STA 0,X
+    		STY 1,X
+    		JMP NEXT
+;; One of the four calls, by RWDEV and f: the carry set and A an error if
+;; it fails
+xrw4:  		REP #$10
+			longi=on
+    		LDX #N
+    		LDA RWDEV
+    		CMP #1
+    		BNE xrw6
+    		LDA N+7
+    		BEQ xrw5
+    		LDA #0
+    		JSL bios_sdread
+    		BRA xrw8
+xrw5:  		LDA #0
+    		JSL bios_sdwrite
+    		BRA xrw8
+xrw6:  		LDA N+7
+    		BEQ xrw7
+    		LDA #0
+    		JSL bios_flread
+    		BRA xrw8
+xrw7:  		LDA #0
+    		JSL bios_flwrite
+xrw8:  		SEP #$10
+			longi=off
+    		RTS
+;;
+;;    XSD ( -- n ): sd_init, n 0 or its error; RWDEV the SD card if 0
+;;
+XSD:        DATA.W XSD+2
+    		JSL bios_sdinit
+    		BCS xsd1
+    		LDA #1
+    		STA RWDEV
+    		LDA #0
+xsd1:  		DEX
+    		DEX
+    		STA 0,X
+    		STY 1,X
+    		JMP NEXT
+XFLASH:     DATA.W XFLASH+2
+    		LDA #2
+    		STA RWDEV
+    		JMP NEXT
+;; The blocks' device: 0 not chosen yet, 1 the SD card, 2 the flash
+RWDEV:		DATA.B 0
 BUFEMPTY:   DATA.W BUFEMPTY+2
     		JSR BUFINIT
     		JMP NEXT

@@ -3722,7 +3722,7 @@ if machine == machine_65C816 {
 if os16 {
     			data.w _INCLUDE        ; link to INCLUDE, in the kernel ROM
 } else if m816 {
-    			data.w _BYE            ; link to BYE, in the kernel ROM
+    			data.w _FLASH          ; link to FLASH, in the kernel ROM
 } else if t20k {
     			data.w _BANKAT         ; link to BANK@, in the kernel ROM
 } else {
@@ -5285,6 +5285,18 @@ if m816 {
 _BYE            text.7 $83, "BYE"
     			data.w _BANKAT      ; link to BANK@
     			data.w BYE+2        ; PFAPTR
+;;
+;;    SD
+;;
+_SD             text.7 $82, "SD"
+    			data.w _BYE         ; link to BYE
+    			data.w FSD+2        ; PFAPTR
+;;
+;;    FLASH
+;;
+_FLASH          text.7 $85, "FLASH"
+    			data.w _SD          ; link to SD
+    			data.w FFLASH+2     ; PFAPTR
 }
 
 	errorif org > EXT_BASE+ext_size, "extension headers overflow: raise ext_size"

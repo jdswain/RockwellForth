@@ -28,6 +28,11 @@
 		bios_getc = $00ff08	;A: read, waited for
 		bios_peek = $00ff0c	;carry set if a key is waiting (not taken)
 		mon_warm  = $00ff14	;back to MiniMon's prompt
+		bios_sdinit  = $00ff1c	;the SD card started
+		bios_sdread  = $00ff20	;X, A: a parameter block; its block of 512 read
+		bios_sdwrite = $00ff24	;and written
+		bios_flread  = $00ff2c	;the flash's banks $0B-$0E, the same
+		bios_flwrite = $00ff30
 
 	;; The cold start, at FORTH_BASE+$200B: the stub's go 090000. CLD/WRM
 	;; cleared, so the dictionary is started afresh; FORTH_ENTRY, just

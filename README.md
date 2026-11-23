@@ -180,8 +180,9 @@ All of these are assembled differently when `native` is set.
 
 ### Not done yet
 
-* **No disk.** The disk registers point at eight zero bytes in front of the
-  console driver, so the disk words return instead of hanging. `LOAD`, `LIST` and the
+* **No disk** (the Mini816 has blocks: below). The disk registers point at
+  eight zero bytes in front of the console driver, so the disk words return
+  instead of hanging. `LOAD`, `LIST` and the
   editor have nothing to work on.
 * **`?TERMINAL`** looks at the serial port only, not the keyboard.
 * **The Control-R check at start-up** (which forces a cold start) still reads
@@ -253,9 +254,33 @@ describes it. `m816` is set for this target, and `t20k` too:
   by `JSL`; `BYE` goes back to MiniMon's prompt (`mon_warm`).
   `FORTH_ENTRY` (`+$2008`) is the warm start, `FORTH_COLD` (`+$200B`)
   the cold.
-* **No blocks yet.** `UR/W` is `NOBLK`: the buffers marked empty,
-  ` NO BLOCKS`, and back to `QUIT`. The cold start sets `USE` and `PREV`
-  and marks the buffers empty, as OS16's does.
+* **Blocks** on MiniMon's BIOS (its storage calls, `sd_read`,
+  `sd_write`, `flash_read`, `flash_write`, blocks of 512 bytes): `UR/W`
+  is `BLKRW`, and Forth's block n, 1K, is the BIOS's blocks 2n and
+  2n + 1, on the SD card or in the flash's banks `$0B`-`$0E` (blocks
+  0-255 there). The first `R/W` after the cold start chooses: the SD
+  card if `sd_init` starts one, else the flash. Two words of this target
+  choose from then on:
+
+      SD       the buffers flushed, the card started: the blocks on it
+      FLASH    the buffers flushed: the blocks in the flash
+
+  The card is used raw, Forth's block n at its blocks 2n and 2n + 1
+  (`OFFSET` moves them). `BLOCK`, `BUFFER`, `UPDATE`, `FLUSH`,
+  `EMPTY-BUFFERS`, `LIST`, `LOAD`, `-->` and `>LINE` work as they are.
+  A failure marks the buffers empty, prints ` R/W ERROR` and the BIOS's
+  error (1 no card, 3 past the end, 4 and 5 the card's read and write,
+  6 the flash not writable, 7 the flash failed), and goes back to
+  `QUIT`. `EMPTY-BUFFERS` zeroes the buffers' headers, which `0 BLOCK`
+  then takes as read: use blocks from 1. A write to the flash erases a
+  4K sector when it must, and takes a moment on the board.
+
+      1 BLOCK 1024 BLANKS UPDATE 1 SCR !
+      0 >LINE : HI ." HELLO" ;
+      FLUSH  1 LIST  1 LOAD HI
+
+  The cold start sets `USE` and `PREV` and marks the buffers empty, as
+  OS16's does.
 * `ERROR` and `FINIS` set the `KEY` vector with a word (`KEYRST`) rather
   than `XKEY $44 !`, which would store into bank 1, and the Control-R
   checks of the R6501's serial data register at `$17` are left out.
