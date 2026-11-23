@@ -1686,11 +1686,15 @@ ERR:         data.w DOCOL
                   data.w AT
                   data.w BLK
                   data.w AT
+if m816 {
+L1684             data.w KEYRST    ; XKEY into UKEY, in bank 0
+} else {
 L1684             data.w LIT
                   data.w XKEY
                   data.w CLIT
                   data.b $44
                   data.w STORE
+}
                   data.w QUIT
 ;;
 ;;    ID.
@@ -2079,9 +2083,13 @@ KSTART:			data.w LIT
                   data.w AT
                   data.w EQUAL
                   data.w ZEQ
+if m816 {
+                  data.w ZERO      ; no serial data register at $17
+} else {
                   data.w CLIT
                   data.b $17
                   data.w CAT
+}
                   data.w CLIT
                   data.b $12
                   data.w EQUAL
@@ -3713,6 +3721,8 @@ if machine == machine_65C816 {
 } else {
 if os16 {
     			data.w _INCLUDE        ; link to INCLUDE, in the kernel ROM
+} else if m816 {
+    			data.w _BYE            ; link to BYE, in the kernel ROM
 } else if t20k {
     			data.w _BANKAT         ; link to BANK@, in the kernel ROM
 } else {
@@ -5267,6 +5277,14 @@ _USING          text.7 $85, "USING"
 _INCLUDE        text.7 $87, "INCLUDE"
     			data.w _USING       ; link to USING
     			data.w FINCLUDE+2   ; PFAPTR
+}
+if m816 {
+;;
+;;    BYE
+;;
+_BYE            text.7 $83, "BYE"
+    			data.w _BANKAT      ; link to BANK@
+    			data.w BYE+2        ; PFAPTR
 }
 
 	errorif org > EXT_BASE+ext_size, "extension headers overflow: raise ext_size"

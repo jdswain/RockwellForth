@@ -27,6 +27,7 @@ All in `src/`.
 | `ForthKernel.asm`, `ForthDevelopment.asm` | The main source. One file pair, several target machines, chosen with `-Dmachine=`. |
 | `ForthConsole-T20K.asm` | Display, keyboard and serial driver for the Tang Nano 20K target. Included by the kernel for that target only. |
 | `ForthConsole-OS16.asm` | The console for OS16: the link to OS16's `Forth` module, KEY and EMIT through its terminal. Included by the kernel for that target only. |
+| `ForthConsole-Mini816.asm` | The console for the Mini816: KEY, EMIT, ?TERMINAL and BYE through MiniMon's BIOS, by JSL. Included by the kernel for that target only. |
 | `ForthKernel-Rockwell.asm`, `ForthDevelopment-Rockwell.asm` | The original disassembly, kept as the reference. |
 | `ForthKernel-RC19.asm` | Kernel for the Rockwell R65C19 family. |
 | `ForthKernel-L28.asm`, `ForthDevelopment-L28.asm` | The L28 microcontroller version, with its LCD and keyboard. Built by `src/Makefile`. |
@@ -40,6 +41,7 @@ All in `src/`.
 | `T20K` | 65C816 in native mode, on the Tang Nano 20K FPGA board | 80x30 text display and serial port; serial or ADB keyboard | Loaded into RAM at `$A000` under the board's monitor. Working. |
 | `T20KROM` | The same | The same | The same Forth as a ROM at `$C000` in place of the monitor. Working. |
 | `OS16` | The same, under OS16 | OS16's Terminal | The `T20K` Forth in a bank of its own, a command of OS16's shell (`forth`). Working. |
+| `Mini816` | 65C816 in native mode, on the Mini816 board | MiniMon's BIOS: the VDP's 40 x 24 text and keyboard, and the serial port | The `T20K` Forth in bank 1, from the board's flash. Working (under em16). |
 | `65C816` | 65C816 emulator | Unfinished | Incomplete: the cold start does not set up the machine. Left as it was. |
 
 ## Building
@@ -226,6 +228,37 @@ an OS16 module. `../OS16/app/forth/README.md` describes how it runs.
 * **Control-C** uses the kernel's own interrupt check. NEXT tests `INTFLAG`
   before every word. OS16 sets its bit 7 when Control-C is typed, and the cold
   start makes `INTVEC` `BREAK`: the stacks emptied, ` ^C`, `QUIT`.
+
+## The Mini816 target
+
+The Mini816 (OS16's `Hardware/Mini816`, `em16 -mini816`) keeps the Forth
+in its flash, bank `$09`, behind a stub that MiniMon's `go 090000` runs.
+OS16's `rom/Makefile` assembles this source with `-Dmachine='"Mini816"'`
+and builds the flash; `../OS16/doc/Mini816_ROM_Plan.md` (section 5)
+describes it. `m816` is set for this target, and `t20k` too:
+
+* **Bank 1**, as OS16's port runs in a bank of its own: the stub copies
+  the 16 KB to `$01:C000` (`FORTH_BASE` `$C000`) and jumps to it, and
+  the code, dictionary (`$1100` up), user area, TIB and block buffers are
+  in bank 1, which is the data and program bank. The direct page (D = 0)
+  and the return stack are bank 0's page 0 and 1, where a 65C816 always
+  has them. Bank 1's `$0000`-`$0FFF` are MiniMon's.
+* **Long addresses for the stacks.** What read the stacks by an absolute
+  address would read bank 1: `(LOOP)`, `(+LOOP)`, `LEAVE` and `R` read
+  the return stack by long addresses, `PICK` is code that reads the data
+  stack by one, and `SETUP` stores into N by `N,X`. The jumps through W
+  are OS16's (`stackjmp`): pushed, less one, for an `RTS`.
+* **The console** is `ForthConsole-Mini816.asm`: `CON_INIT`, `CON_EMIT`,
+  `CON_KEY` and `CON_QTERM` call MiniMon's BIOS (the table at `$00:FF00`)
+  by `JSL`; `BYE` goes back to MiniMon's prompt (`mon_warm`).
+  `FORTH_ENTRY` (`+$2008`) is the warm start, `FORTH_COLD` (`+$200B`)
+  the cold.
+* **No blocks yet.** `UR/W` is `NOBLK`: the buffers marked empty,
+  ` NO BLOCKS`, and back to `QUIT`. The cold start sets `USE` and `PREV`
+  and marks the buffers empty, as OS16's does.
+* `ERROR` and `FINIS` set the `KEY` vector with a word (`KEYRST`) rather
+  than `XKEY $44 !`, which would store into bank 1, and the Control-R
+  checks of the R6501's serial data register at `$17` are left out.
 
 ## Changes made to the original source
 

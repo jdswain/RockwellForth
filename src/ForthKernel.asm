@@ -58,6 +58,10 @@
 	;; bank of its own, in a Terminal window. See ForthConsole-OS16.asm.
 	machine_OS16 = "OS16"
 
+	;; The Mini816 (OS16's Hardware/Mini816): the T20K's Forth in bank 1,
+	;; started from MiniMon's flash. See ForthConsole-Mini816.asm.
+	machine_Mini816 = "Mini816"
+
 	;; 	machine := machine_65C816
 	if machine {
 	  message "Assembling for ", machine
@@ -69,6 +73,7 @@
 	  message "   -Dmachine=\"T20K\""
 	  message "   -Dmachine=\"T20KROM\""
 	  message "   -Dmachine=\"OS16\""
+	  message "   -Dmachine=\"Mini816\""
 	}
 	
 	if machine == machine_R6501Q {
@@ -84,7 +89,7 @@
 	    stack_base := $0100
 	    start_offset := $400-$14+$0a-$0b-$09+$1d ; Space for extra vectors
 	} else {
-	;; T20K, T20KROM and OS16
+	;; T20K, T20KROM, OS16 and Mini816
         cpu := "65C816"
 	    stack_base := $0100
 	    start_offset := $1007			; pads the kernel so the vectors end the image
@@ -101,6 +106,9 @@
 	} else if machine == machine_OS16 {
 	    t20k := 1				; the T20K's layout, in OS16's bank
 	    FORTH_BASE := $a000
+	} else if machine == machine_Mini816 {
+	    t20k := 1				; the T20K's layout, in bank 1
+	    FORTH_BASE := $c000
 	} else {
 	    t20k := 0
 	}
@@ -113,6 +121,34 @@
 	    os16 := 1
 	} else {
 	    os16 := 0
+	}
+
+	;; m816: the Mini816. MiniMon's go 090000 runs a stub in the flash that
+	;; copies the Forth to bank 1 and starts it there, its data and program
+	;; banks 1: the code, the dictionary, the user area, the TIB and the
+	;; block buffers all in bank 1, at the T20K's addresses. The direct page
+	;; (D = 0) and the return stack are bank 0's page 0 and 1, as they are
+	;; on any 65C816, so what reads the stacks by an absolute address, which
+	;; the data bank would make bank 1's, reads them by a long one instead
+	;; ((LOOP), (+LOOP), LEAVE, R, PICK, and SETUP's STA N,Y). The jumps through W are OS16's
+	;; (stackjmp, below). The console is MiniMon's BIOS, by JSL.
+	;; Bank 1's $0000-$0FFF are MiniMon's, never touched.
+	if machine == machine_Mini816 {
+	    m816 := 1
+	} else {
+	    m816 := 0
+	}
+
+	;; stackjmp: no JMP (W) at W-1, which would be code written to and,
+	;; on OS16, a JMP (a) with its pointer in bank 0: NEXT, EXECUTE and
+	;; the interrupt check push the code's address, less one, for an RTS.
+	;; On the Mini816 W-1's JMP would be in bank 1, the program bank.
+	if os16 {
+	    stackjmp := 1
+	} else if m816 {
+	    stackjmp := 1
+	} else {
+	    stackjmp := 0
 	}
 
 * Memory layout
@@ -255,6 +291,9 @@
 			FILL.B 8, 0			; stand-in disk registers, see above
 	if os16 {
 			Include "ForthConsole-OS16.asm"	; the link to OS16 first, at +$2008
+	} else if m816 {
+FORTH_ENTRY:	JMP COLD+5			; the warm start (the stub's at 090004)
+			Include "ForthConsole-Mini816.asm"
 	} else {
 FORTH_ENTRY:	JMP COLD+5			; where the monitor's go command starts it
 			Include "ForthConsole-T20K.asm"
@@ -264,7 +303,9 @@ FORTH_ENTRY:	JMP COLD+5			; where the monitor's go command starts it
 EXT_BASE:
     		ORG := EXT_BASE+ext_size
 	if os16 == 0 {
+	if m816 == 0 {
  			FILL.B start_offset-ext_size, $ff
+	}
 	}
 	} else {
     		ORG := $f000
@@ -279,6 +320,8 @@ INITTAB:    DATA.W USER_BASE+$80		; TIB
 			DATA.W USER_BASE+$7e		; UPAD
 	if os16 {
 			DATA.W FILERW				; UR/W: blocks on a file
+	} else if m816 {
+			DATA.W NOBLK				; UR/W: no blocks yet
 	} else {
 			DATA.W DISK					; UR/W
 	}
@@ -337,9 +380,10 @@ NEXTY  		LDA $0000,Y			; Fetch code field address pointed
     		INY 				; Increment IP by two.
     		INY 
     		STY IP
-	if os16 {
-	;; JMP (W) would read W in bank 0: the code field's address is pushed
-	;; instead, less one, for an RTS to go to.
+	if stackjmp {
+	;; JMP (W) would read W in bank 0 (OS16) or JMP W-1 be in bank 1 (the
+	;; Mini816): the code field's address is pushed instead, less one,
+	;; for an RTS to go to.
     		TAY
     		LDA $0000,Y
     		DEC A
@@ -376,14 +420,14 @@ HANDLEINT:	BVS NOINT			; Are interrupts disabled?
     		LDA #$40
     		STA INTFLAG
     		LDY #0
-	if os16 {
+	if stackjmp {
     		JMP JUMPW
 	} else {
     		JMP W-1
 	}
-	if os16 {
-;; JMP (W) through the stack, on OS16 (NEXT's own is inline). Y is 0,
-;; and A not kept.
+	if stackjmp {
+;; JMP (W) through the stack, on OS16 and the Mini816 (NEXT's own is
+;; inline). Y is 0, and A not kept.
 JUMPW  		REP #$20
     		LDA (W)
     		DEC A
@@ -404,7 +448,16 @@ CLIT:		DATA.W CLIT+2
 SETUP:		ASL A
     		STA N-1
 L63    		LDA 0,X
+	if m816 {
+	;; STA N,Y is absolute (there is no direct page,Y), in the data bank,
+	;; bank 1: N,X is the direct page's
+    		PHX
+    		TYX
+    		STA N,X
+    		PLX
+	} else {
     		STA N,Y
+	}
     		INX 
     		INY 
     		CPY N-1
@@ -421,7 +474,7 @@ EXECUTE:    DATA.W EXECUTE+2
     		STA W+1
     		INX 
     		INX 
-	if os16 {
+	if stackjmp {
     		JMP JUMPW
 	} else {
     		JMP W-1				; to JMP (W) in z-page
@@ -483,6 +536,19 @@ L301   		JMP NEXT
 LOOP:       DATA.W LOOP+2
     		STX XSAVE
     		TSX 
+	if m816 {
+	;; The return stack by long addresses, in bank 0 (see m816)
+    		REP #$20
+    		LDA.L stack_base+1,X
+    		INC A
+    		STA.L stack_base+1,X
+    		SEP #$20
+L311   		CLC 
+    		LDA.L stack_base+3,X
+    		SBC.L stack_base+1,X
+    		LDA.L stack_base+4,X
+    		SBC.L stack_base+2,X
+	} else {
     		INC stack_base+1,X
     		BNE L311
     		INC stack_base+2,X
@@ -491,6 +557,7 @@ L311   		CLC
     		SBC stack_base+1,X
     		LDA stack_base+4,X
     		SBC stack_base+2,X
+	}
 L316   		BPL BRAN+2
     		BVS BRAN+2
     		INX 
@@ -531,6 +598,21 @@ PLOOP:      DATA.W PLOOP+2
     		TSX 
     		INX 
     		INX 
+	if m816 {
+    		CLC 
+    		ADC.L stack_base+1,X
+    		STA.L stack_base+1,X
+    		PLA 
+    		ADC.L stack_base+2,X
+    		STA.L stack_base+2,X
+    		PLA 
+    		BPL L311
+    		CLC 
+    		LDA.L stack_base+1,X
+    		SBC.L stack_base+3,X
+    		LDA.L stack_base+2,X
+    		SBC.L stack_base+4,X
+	} else {
     		CLC 
     		ADC stack_base+1,X
     		STA stack_base+1,X
@@ -544,6 +626,7 @@ PLOOP:      DATA.W PLOOP+2
     		SBC stack_base+3,X
     		LDA stack_base+2,X
     		SBC stack_base+4,X
+	}
     		JMP L316
 ;;
 ;;
@@ -750,6 +833,8 @@ L518   		LDA SCSR
 QTERM:      DATA.W QTERM+2
 	if os16 {
     		JSR CON_QTERM		; a key typed and not yet read
+	} else if m816 {
+    		JSR CON_QTERM		; a key typed and not yet read
 	} else if t20k {
     		LDA ser_status		; serial port only
     		AND #ser_rxrdy
@@ -955,10 +1040,17 @@ SEMIS:      DATA.W SEMIS+2
 LEAVE:      DATA.W LEAVE+2
     		STX XSAVE
     		TSX 
+	if m816 {
+    		LDA.L stack_base+1,X
+    		STA.L stack_base+3,X
+    		LDA.L stack_base+2,X
+    		STA.L stack_base+4,X
+	} else {
     		LDA stack_base+1,X
     		STA stack_base+3,X
     		LDA stack_base+2,X
     		STA stack_base+4,X
+	}
     		LDX XSAVE
     		JMP NEXT
 ;;
@@ -987,9 +1079,15 @@ RFROM:      DATA.W RFROM+2
 R:          DATA.W R+2
     		STX XSAVE
     		TSX 
+	if m816 {
+    		LDA.L stack_base+1,X
+    		PHA 
+    		LDA.L stack_base+2,X
+	} else {
     		LDA stack_base+1,X
     		PHA 
     		LDA stack_base+2,X
+	}
     		LDX XSAVE
     		JMP PUSH
 ;;
@@ -1457,6 +1555,23 @@ ROT:        DATA.W ROT+2
 ;;
 ;;
 ;;
+	if m816 {
+	;; SP@ + @ would read the stack's address in bank 1: the cell is read
+	;; by a long address, in bank 0.
+PICK:       DATA.W PICK+2
+    		REP #$30
+    		PHX
+    		TXA					; X's high byte is 0
+    		CLC
+    		ADC 0,X
+    		ADC 0,X
+    		TAX
+    		LDA.L $000000,X
+    		PLX
+    		STA 0,X
+    		SEP #$30
+    		JMP NEXT
+	} else {
 PICK:       DATA.W DOCOL
     		DATA.W DUP
     		DATA.W PLUS
@@ -1464,6 +1579,7 @@ PICK:       DATA.W DOCOL
     		DATA.W PLUS
     		DATA.W AT
     		DATA.W SEMIS
+	}
 ;;
 ;;    SPACE
 ;;
@@ -1792,11 +1908,17 @@ L1485		SEI
 			TXS
 			SEP #$30
 			longi=off
+	if m816 {
+			PHK					; the data bank the program's, bank 1
+			PLB
+			PEA $0000			; the direct page 0
+			PLD
+	}
     		LDA #0
     		STA INTFLAG
 			JSR CON_INIT		; serial port, text display, keyboard
 	}
-	if os16 == 0 {
+	if stackjmp == 0 {
     		LDA #$6c			; JMP (W) at W-1
     		STA W-1
 	}
@@ -1848,6 +1970,9 @@ L1505  		LDA #<(COLD+2)
     		STA BUF_FIRST+$404
     		SEP #$20
 			longa=off
+	}
+	if m816 {
+			JSR BUFINIT			; the block buffers, as OS16's
 	}
 L1515  		LDA #>DSKBOOT
     		STA IP+1
@@ -2554,6 +2679,51 @@ BANKEXEC:   DATA.W DOCOL
     		DATA.W EXECUTE
     		DATA.W BANKPOP
 
+	if m816 {
+;;
+;;    BYE - back to MiniMon (ForthConsole-Mini816.asm)
+;;
+BYE:        DATA.W BYE+2
+    		JMP CON_BYE
+;;
+;;    NOBLK - UR/W ( addr blk f -- ): there are no blocks yet. The buffers
+;;    are marked empty again (BLOCK has given one to blk already), and the
+;;    stacks emptied, back to QUIT.
+;;
+NOBLK:      DATA.W DOCOL
+    		DATA.W BUFEMPTY
+    		DATA.W PDOTQ
+    		DATA.B 10, " NO BLOCKS"
+    		DATA.W SPSTO
+    		DATA.W QUIT
+BUFEMPTY:   DATA.W BUFEMPTY+2
+    		JSR BUFINIT
+    		JMP NEXT
+;; USE and PREV the first buffer, and both buffers empty (block $7FFF, not
+;; updated). The data bank is the Forth's.
+BUFINIT:	REP #$20
+			longa=on
+    		LDA #BUF_FIRST
+    		STA USER_BASE+$40	; USE
+    		STA USER_BASE+$42	; PREV
+    		LDA #$7fff
+    		STA BUF_FIRST
+    		STA BUF_FIRST+$404
+    		SEP #$20
+			longa=off
+    		RTS
+;;
+;;    KEYRST - KEY from the console again: FINIS and ERROR's
+;;    LIT XKEY $44 ! in the development ROM, which would store into bank 1
+;;
+KEYRST:     DATA.W KEYRST+2
+    		LDA #<XKEY
+    		STA UKEY
+    		LDA #>XKEY
+    		STA UKEY+1
+    		JMP NEXT
+	}
+
 	if os16 {
 ;;
 ;;    BYE - back to OS16's shell
@@ -2713,7 +2883,7 @@ L2134  		LDA #<unkn6
     		STA IP
     		LDA #>unkn6
     		STA IP+1
-	if os16 {
+	if stackjmp {
     		JMP JUMPW
 	} else {
     		JMP W-1
@@ -2748,6 +2918,13 @@ XKEY:		LDA #0
 ;;
 ;;    CTLRQ - check for control-R
 ;;
+	if m816 {
+	;; No serial data register at $17 to look at (its address would be bank
+	;; 1's): no Control-R, and MMON is not run
+CTLRQ:      DATA.W DOCOL
+    		DATA.W CR
+    		DATA.W SEMIS
+	} else {
 CTLRQ:      DATA.W DOCOL
     		DATA.W CR			; Output CR
     		DATA.W CLIT			; Read from serial port
@@ -2759,6 +2936,7 @@ CTLRQ:      DATA.W DOCOL
     		DATA.W ZBRAN
     		DATA.W $ffcb
     		DATA.W MMON
+	}
 ;;
 ;;    MMON - the micro monitor
 ;;
@@ -2812,6 +2990,8 @@ IRQ:	    DATA.W IRQJMP
 	}
 
 	if os16 {
+	errorif pc > FORTH_BASE+$4000, "the kernel runs past the Forth's 16 KB"
+	} else if m816 {
 	errorif pc > FORTH_BASE+$4000, "the kernel runs past the Forth's 16 KB"
 	} else if t20k {
 	errorif NMI != FORTH_BASE+$3ffa, "vectors do not end the image: adjust start_offset"
